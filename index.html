@@ -1166,13 +1166,34 @@
       }
     }
 
+    /** 問題の内容から、CSVの並び順に依存しない保存用キーを作る */
+    function getQuestionStorageKey(question) {
+      const answerGroups = Array.isArray(question.answers)
+        ? question.answers
+        : [[String(question.a ?? "")]];
+
+      // 別表記や必須回答の並び順が変わっても同じ問題として扱う
+      const normalizedGroups = answerGroups
+        .map(group => group.map(answer => normalize(answer)).sort())
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+      return JSON.stringify([normalize(question.q), normalizedGroups]);
+    }
+
     /** 学習記録をLocalStorageへ保存 */
     function saveStorage() {
+      const reviewKeys = [...state.reviewList]
+        .map(index => state.questions[index])
+        .filter(Boolean)
+        .map(getQuestionStorageKey);
+
       const data = {
         correct: state.correct,
         wrong: state.wrong,
         total: state.total,
+        // reviewListは旧バージョンとの互換用。新しい復元ではreviewKeysを使う。
         reviewList: [...state.reviewList],
+        reviewKeys,
         theme: state.theme,
         lastStudyAt: new Date().toISOString(),
       };
@@ -1191,12 +1212,29 @@
       state.wrong   = data.wrong   ?? 0;
       state.total   = data.total   ?? 0;
       state.theme   = data.theme   ?? "dark";
-      if (Array.isArray(data.reviewList)) {
-        // 以前の問題インデックスは質問配列が変わると無効になるため
-        // テキストベースで保存し直す方が安全だが、シンプルさを優先
-        data.reviewList.forEach(i => state.reviewList.add(i));
-      }
       updateLastStudyTime(data.lastStudyAt);
+    }
+
+    /** 読み込んだ問題データに合わせて、保存済みの苦手問題を復元 */
+    function restoreReviewList(questions) {
+      const data = loadStorage();
+      const restored = new Set();
+
+      if (Array.isArray(data?.reviewKeys)) {
+        const savedKeys = new Set(data.reviewKeys);
+        questions.forEach((question, index) => {
+          if (savedKeys.has(getQuestionStorageKey(question))) restored.add(index);
+        });
+      } else if (Array.isArray(data?.reviewList)) {
+        // reviewKeysを持たない旧データは、従来のインデックス形式で復元
+        data.reviewList.forEach(index => {
+          if (Number.isInteger(index) && index >= 0 && index < questions.length) {
+            restored.add(index);
+          }
+        });
+      }
+
+      return restored;
     }
 
     // =====================================================
@@ -1288,7 +1326,8 @@
      */
     function initQuiz(questions) {
       state.questions  = questions;
-      state.reviewList = new Set(); // CSVが変わったらリセット
+      // 再読み込み後も、問題文と答えが一致する苦手問題を引き継ぐ
+      state.reviewList = restoreReviewList(questions);
       state.deck       = createShuffledDeck(questions.length);
       state.deckIndex  = 0;
       state.isReviewMode = false;
