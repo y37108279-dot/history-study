@@ -1517,6 +1517,8 @@
       el("showAnswerBtn").style.display = "none";
       el("nextBtn").style.display       = "";
       input.disabled = true;
+      // 次の問題ボタンへフォーカスを移すと、Enterキーでそのまま次へ進める
+      el("nextBtn").focus();
     }
 
     /**
@@ -1548,6 +1550,8 @@
         el("showAnswerBtn").style.display = "none";
         el("nextBtn").style.display       = "";
         el("answerInput").disabled = true;
+        // 答えを表示した後も、Enterキーで次へ進めるようにする
+        el("nextBtn").focus();
         shakeCard();
       }
     }
@@ -2082,15 +2086,11 @@
       el("checkBtn").addEventListener("click", checkAnswer);
 
       // --- Enterキーで答え合わせ ---
+      // 回答後は nextBtn にフォーカスが移るため、次の Enter でボタンが動作する
       el("answerInput").addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !state.answered) {
           e.preventDefault();
-          if (!state.answered) {
-            checkAnswer();
-          } else {
-            // 回答済みなら次へ
-            animateCardChange(loadNextQuestion);
-          }
+          checkAnswer();
         }
       });
 
