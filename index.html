@@ -490,6 +490,73 @@
       margin-bottom: 18px;
     }
 
+    .choice-container {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .choice-option {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      min-height: 58px;
+      padding: 13px 16px;
+      border: 1.5px solid var(--glass-border);
+      border-radius: var(--radius-md);
+      background: var(--glass-bg);
+      color: var(--text-primary);
+      font-family: var(--font-main);
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1.5;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color var(--transition-base), background var(--transition-base), transform var(--transition-fast);
+    }
+
+    .choice-option:hover:not(:disabled) {
+      background: var(--glass-bg-hover);
+      border-color: var(--accent-primary);
+      transform: translateY(-1px);
+    }
+
+    .choice-option.selected {
+      border-color: var(--accent-primary);
+      background: rgba(108, 99, 255, 0.13);
+      box-shadow: 0 0 0 2px rgba(108, 99, 255, 0.12);
+    }
+
+    .choice-option.correct {
+      border-color: var(--accent-emerald);
+      background: rgba(16, 185, 129, 0.12);
+    }
+
+    .choice-option.incorrect {
+      border-color: var(--accent-rose);
+      background: rgba(244, 63, 94, 0.12);
+    }
+
+    .choice-option:disabled { cursor: default; opacity: 1; }
+
+    .choice-option-label {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 28px;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: rgba(108, 99, 255, 0.13);
+      color: var(--accent-secondary);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .choice-option-text { flex: 1; }
+
     .answer-input {
       width: 100%;
       padding: 14px 20px 14px 46px;
@@ -844,6 +911,7 @@
       .app-container { padding: 12px 12px 48px; }
       .quiz-card { padding: 22px 16px; }
       .action-buttons .btn { font-size: 12px; padding: 9px 12px; }
+      .choice-container { grid-template-columns: 1fr; }
       .control-panel .btn  { font-size: 12px; }
       .toast-container { bottom: 16px; right: 12px; left: 12px; }
       .toast { min-width: unset; max-width: 100%; }
@@ -903,6 +971,7 @@
           <p>または下のボタンからファイルを選択してください</p>
           <p style="margin-top:8px; font-size:11px;">起動時に history.csv を自動読み込みします。別のCSVに変更することもできます。</p>
           <p style="margin-top:5px; font-size:11px;">形式：問題,答え（|＝すべて必要／＝どれか1つで正解。入力は「、」区切り）</p>
+          <p style="margin-top:4px; font-size:11px;">選択肢問題：問題,答え,選択肢1|選択肢2|選択肢3|選択肢4（選択肢は3列目に指定）</p>
         </div>
         <div class="upload-actions">
           <input type="file" id="csvFileInput" accept=".csv,text/csv" style="display:none" />
@@ -1003,7 +1072,7 @@
         <p class="quiz-question" id="quizQuestion">問題を読み込んでいます...</p>
 
         <!-- 回答入力欄 -->
-        <div class="answer-input-wrap">
+        <div class="answer-input-wrap" id="answerInputWrap">
           <i class="fas fa-pen answer-input-icon"></i>
           <input
             type="text"
@@ -1015,6 +1084,9 @@
             spellcheck="false"
           />
         </div>
+
+        <!-- 選択肢回答（CSVの3列目がある問題のみ表示） -->
+        <div class="choice-container" id="choiceContainer" style="display:none" role="group" aria-label="選択肢"></div>
 
         <!-- 判定結果バナー -->
         <div class="result-banner" id="resultBanner">
@@ -1141,6 +1213,7 @@
       currentIndex: -1,
       answered: false,
       answerRevealed: false,
+      selectedChoice: null,
 
       // スコア
       correct: 0,
@@ -1242,15 +1315,16 @@
     // =====================================================
 
     /**
-     * CSVテキストをパースして [{q, a, answers}] の配列を返す
-     * - 1行目はヘッダー（問題,答え）として読み飛ばす
-     * - カンマを含む場合は最初のカンマで区切る（引用符は非対応）
-     * - 「|」は両方必要な回答、「/」はどちらでも正解となる別表記
+     * CSVテキストをパースして [{q, a, answers, options}] の配列を返す
+     * - 1行目はヘッダー（問題,答え,選択肢）として読み飛ばす
+     * - 3列目がある場合は選択肢問題（選択肢は「|」区切り）
+     * - 答え欄の「|」は必須回答、「/」は別表記
      * @param {string} text
      * @returns {{ q: string, a: string, answers: string[][] }[]}
      */
     function parseCsv(text) {
       const lines = text
+        .replace(/^\uFEFF/, "")
         .replace(/\r\n/g, "\n")
         .replace(/\r/g, "\n")
         .split("\n")
@@ -1260,33 +1334,61 @@
       const questions = [];
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const commaIdx = line.indexOf(",");
-        if (commaIdx === -1) continue;
+        const firstComma = line.indexOf(",");
+        if (firstComma === -1) continue;
 
-        const q = line.substring(0, commaIdx).trim();
-        const a = line.substring(commaIdx + 1).trim();
+        const secondComma = line.indexOf(",", firstComma + 1);
+        const q = line.substring(0, firstComma).trim();
+        const answerText = (secondComma === -1
+          ? line.substring(firstComma + 1)
+          : line.substring(firstComma + 1, secondComma)).trim();
+        const optionsText = secondComma === -1
+          ? ""
+          : line.substring(secondComma + 1).trim();
 
-        // ヘッダー行をスキップ（"問題"という文字列が含まれていたら）
+        // ヘッダー行をスキップ
         if (i === 0 && q === "問題") continue;
 
-        if (q && a) {
-          // 「|」ごとに必須回答を分け、その中の「/」「／」は別表記として扱う
-          const answers = a.split("|")
-            .map(group => group.split(/[\/／]/).map(answer => answer.trim()).filter(Boolean))
-            .filter(group => group.length > 0);
+        if (!q || !answerText) continue;
 
-          if (answers.length > 0) {
-            questions.push({
-              q,
-              answers,
-              // 正解表示用：別表記は「どちらでも可」としてまとめる
-              a: answers.map(group => group.length === 1
-                ? group[0]
-                : `${group[0]}（${group.slice(1).join("・")}でも可）`
-              ).join("、")
-            });
+        // 「|」ごとに必須回答を分け、その中の「/」「／」は別表記として扱う
+        const answers = answerText.split("|")
+          .map(group => group.split(/[\/／]/).map(answer => answer.trim()).filter(Boolean))
+          .filter(group => group.length > 0);
+
+        if (answers.length === 0) continue;
+
+        let options = null;
+        if (optionsText) {
+          // 選択肢問題は正解が1つ（別表記は / 区切り）であること
+          if (answers.length !== 1) {
+            throw new Error(`${i + 1}行目：選択肢問題の正解は1つにしてください（複数回答の「|」とは併用できません）。`);
+          }
+
+          options = [...new Set(optionsText.split("|")
+            .map(option => option.trim())
+            .filter(Boolean))];
+
+          if (options.length < 2) {
+            throw new Error(`${i + 1}行目：選択肢は2つ以上指定してください。`);
+          }
+
+          const acceptedAnswers = answers[0].map(answer => normalize(answer));
+          if (!options.some(option => acceptedAnswers.includes(normalize(option)))) {
+            throw new Error(`${i + 1}行目：選択肢の中に正解「${answers[0][0]}」がありません。`);
           }
         }
+
+        questions.push({
+          q,
+          answers,
+          options,
+          // 正解表示用：別表記は「どちらでも可」としてまとめる
+          a: answers.map(group => group.length === 1
+            ? group[0]
+            : `${group[0]}（${group.slice(1).join("・")}でも可）`
+          ).join("、")
+        });
       }
       return questions;
     }
@@ -1409,6 +1511,7 @@
 
       state.answered       = false;
       state.answerRevealed = false;
+      state.selectedChoice = null;
 
       // 問題テキスト
       el("quizQuestion").textContent = q.q;
@@ -1423,14 +1526,53 @@
       if (state.isReviewMode) reviewBadge.classList.add("visible");
       else                    reviewBadge.classList.remove("visible");
 
-      // 入力フィールドをリセット
+      const isChoiceQuestion = Array.isArray(q.options) && q.options.length >= 2;
+      const inputWrap = el("answerInputWrap");
       const input = el("answerInput");
+      const choiceContainer = el("choiceContainer");
+
+      inputWrap.style.display = isChoiceQuestion ? "none" : "";
+      choiceContainer.style.display = isChoiceQuestion ? "grid" : "none";
       input.value = "";
       input.placeholder = q.answers && q.answers.length > 1
         ? "必要な答えを「、」で区切って入力..."
         : "ここに答えを入力...";
       input.classList.remove("correct", "incorrect");
       input.disabled = false;
+      choiceContainer.innerHTML = "";
+
+      if (isChoiceQuestion) {
+        // 選択肢の順番を毎回シャッフル
+        const order = createShuffledDeck(q.options.length);
+        order.forEach((optionIndex, index) => {
+          const option = q.options[optionIndex];
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "choice-option";
+          button.setAttribute("aria-pressed", "false");
+          button.dataset.choiceValue = option;
+
+          const letter = document.createElement("span");
+          letter.className = "choice-option-label";
+          letter.textContent = String.fromCharCode(65 + index);
+          const text = document.createElement("span");
+          text.className = "choice-option-text";
+          text.textContent = option;
+          button.append(letter, text);
+
+          button.addEventListener("click", () => {
+            if (state.answered) return;
+            state.selectedChoice = option;
+            choiceContainer.querySelectorAll(".choice-option").forEach(item => {
+              const selected = item === button;
+              item.classList.toggle("selected", selected);
+              item.setAttribute("aria-pressed", selected ? "true" : "false");
+            });
+          });
+
+          choiceContainer.appendChild(button);
+        });
+      }
 
       // ボタン状態リセット
       el("resultBanner").className = "result-banner";
@@ -1441,8 +1583,11 @@
       // 進捗バー更新
       updateProgressBar();
 
-      // 入力にフォーカス（スマホでは少し遅らせる）
-      setTimeout(() => input.focus(), 100);
+      // 入力にフォーカス
+      setTimeout(() => {
+        if (isChoiceQuestion) choiceContainer.querySelector(".choice-option")?.focus();
+        else input.focus();
+      }, 100);
     }
 
     // =====================================================
@@ -1502,28 +1647,62 @@
       return matchGroup(0);
     }
 
+    /** 選択肢から選んだ回答が正解か判定する */
+    function isChoiceAnswerCorrect(selectedChoice, question) {
+      if (selectedChoice == null || !question?.answers || question.answers.length !== 1) return false;
+      return question.answers[0].some(answer => normalize(answer) === normalize(selectedChoice));
+    }
+
+    /** 採点後、選択肢の正解・不正解を色で表示する */
+    function markChoiceResults(question, selectedChoice = null) {
+      const accepted = (question?.answers?.length === 1 ? question.answers[0] : [])
+        .map(normalize);
+      el("choiceContainer").querySelectorAll(".choice-option").forEach(button => {
+        const option = button.dataset.choiceValue ?? "";
+        const isCorrectOption = accepted.includes(normalize(option));
+        const isSelected = selectedChoice != null && normalize(option) === normalize(selectedChoice);
+        button.disabled = true;
+        button.classList.remove("selected", "correct", "incorrect");
+        button.setAttribute("aria-pressed", isSelected ? "true" : "false");
+        if (isCorrectOption) button.classList.add("correct");
+        if (isSelected && !isCorrectOption) button.classList.add("incorrect");
+      });
+    }
+
     /**
      * 答え合わせを実行する
      */
     function checkAnswer() {
       if (state.answered || state.questions.length === 0) return;
 
-      const input  = el("answerInput");
-      const userAns = input.value;
+      const input = el("answerInput");
       const currentQuestion = state.questions[state.currentIndex];
+      const isChoiceQuestion = Array.isArray(currentQuestion?.options) && currentQuestion.options.length >= 2;
+      const userAns = isChoiceQuestion ? state.selectedChoice : input.value;
       const correct = currentQuestion?.a ?? "";
 
+      if (isChoiceQuestion && userAns == null) {
+        showToast("warning", "選択肢を1つ選んでください");
+        return;
+      }
+
       const isCorrect = currentQuestion
-        ? isAnswerCorrect(userAns, currentQuestion)
+        ? (isChoiceQuestion
+          ? isChoiceAnswerCorrect(userAns, currentQuestion)
+          : isAnswerCorrect(userAns, currentQuestion))
         : false;
 
       state.answered = true;
       state.total++;
 
+      if (isChoiceQuestion) {
+        markChoiceResults(currentQuestion, state.selectedChoice);
+      }
+
       if (isCorrect) {
         // 正解
         state.correct++;
-        input.classList.add("correct");
+        if (!isChoiceQuestion) input.classList.add("correct");
         showResultBanner(true, correct);
         showToast("success", "🎉 正解！素晴らしい！");
         launchConfetti();
@@ -1537,7 +1716,7 @@
       } else {
         // 不正解
         state.wrong++;
-        input.classList.add("incorrect");
+        if (!isChoiceQuestion) input.classList.add("incorrect");
         showResultBanner(false, correct);
         showToast("error", "❌ 不正解... 正解は「" + correct + "」です");
         shakeCard();
@@ -1552,10 +1731,10 @@
       saveStorage();
 
       // ボタン切り替え
-      el("checkBtn").style.display     = "none";
+      el("checkBtn").style.display = "none";
       el("showAnswerBtn").style.display = "none";
-      el("nextBtn").style.display       = "";
-      input.disabled = true;
+      el("nextBtn").style.display = "";
+      if (!isChoiceQuestion) input.disabled = true;
       // 次の問題ボタンへフォーカスを移すと、Enterキーでそのまま次へ進める
       el("nextBtn").focus();
     }
@@ -1566,29 +1745,34 @@
     function revealAnswer() {
       if (state.answered) return;
       state.answerRevealed = true;
-      const correct = state.questions[state.currentIndex]?.a ?? "";
+      const question = state.questions[state.currentIndex];
+      const correct = question?.a ?? "";
+      const isChoiceQuestion = Array.isArray(question?.options) && question.options.length >= 2;
 
       const banner = el("resultBanner");
       banner.className = "result-banner incorrect-banner visible";
       el("resultIcon").className = "fas fa-info-circle";
       el("resultText").innerHTML = `答え：<span class="correct-answer">${escapeHtml(correct)}</span>`;
 
-      // 不正解として記録（答えを見た場合）
+      // 答えを見た場合も不正解として記録
       if (!state.answered) {
         state.total++;
         state.wrong++;
         state.answered = true;
         state.reviewList.add(state.currentIndex);
+        if (isChoiceQuestion) markChoiceResults(question);
         updateScoreUI();
         updateReviewCountUI();
         updateWeakListUI();
         saveStorage();
 
-        el("answerInput").classList.add("incorrect");
-        el("checkBtn").style.display     = "none";
+        if (!isChoiceQuestion) {
+          el("answerInput").classList.add("incorrect");
+          el("answerInput").disabled = true;
+        }
+        el("checkBtn").style.display = "none";
         el("showAnswerBtn").style.display = "none";
-        el("nextBtn").style.display       = "";
-        el("answerInput").disabled = true;
+        el("nextBtn").style.display = "";
         // 答えを表示した後も、Enterキーで次へ進めるようにする
         el("nextBtn").focus();
         shakeCard();
@@ -2123,6 +2307,15 @@
 
       // --- 答え合わせボタン ---
       el("checkBtn").addEventListener("click", checkAnswer);
+
+      // 選択肢にフォーカス中、選択済みならEnterで答え合わせ
+      el("choiceContainer").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !state.answered && state.selectedChoice !== null) {
+          e.preventDefault();
+          e.stopPropagation();
+          checkAnswer();
+        }
+      });
 
       // --- Enterキーで答え合わせ ---
       // 回答後は nextBtn にフォーカスが移るため、次の Enter でボタンが動作する
