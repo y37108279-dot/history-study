@@ -10,5 +10,9 @@
       "name": "地理",
       "file": "geography.csv"
     }
+    {
+      "name": "技術",
+      "file": "技術-2学期期末.csv"
+    }
   ]
 }
